@@ -63,4 +63,14 @@ class LogicTest {
         val error = runCatching { parseBackup(orphan.toJson()) }.exceptionOrNull()
         assertTrue(error?.message.orEmpty().contains("missing session 99"))
     }
+
+    @Test
+    fun volumeAndWeekCount() {
+        assertEquals(22.5 * 10 + 20 * 8, volumeKg(listOf(SetLog(1, 1, "A1", "X", 0, 22.5, 10), SetLog(2, 1, "A1", "X", 1, 20.0, 8))), 1e-9)
+        val zone = java.time.ZoneId.systemDefault()
+        fun at(d: String) = java.time.LocalDate.parse(d).atTime(18, 0).atZone(zone).toInstant().toEpochMilli()
+        // Week of Mon 2026-11-23 .. Sun 2026-11-29
+        assertEquals(2, sessionsThisWeek(listOf(at("2026-11-22"), at("2026-11-23"), at("2026-11-29"), at("2026-11-30")), java.time.LocalDate.parse("2026-11-25")))
+        assertEquals("1 h 5 min", formatDuration(65 * 60_000L))
+    }
 }

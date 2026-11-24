@@ -2,6 +2,7 @@ package com.martin.workout
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,18 +36,29 @@ fun ProgramScreen(dao: WorkoutDao, back: () -> Unit) {
     val edited = overrides.map { it.slot }.toSet()
 
     AppScaffold("Program", onBack = back) { pad ->
-        LazyColumn(contentPadding = pad) {
+        LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding(), bottom = 24.dp)) {
+            item { Text("Tap an exercise to swap it or change sets and reps.", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 8.dp)) }
             PROGRAM.forEach { w ->
-                item { Text("Workout ${w.key}", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(16.dp)) }
-                items(effectiveSlots(w.key, overrides), key = { it.id }) { slot ->
-                    Column(Modifier.fillMaxWidth().clickable { editing = slot }.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                        Text(slot.exercise, fontWeight = FontWeight.Bold)
-                        Text(
-                            "${slot.sets} × ${slot.repMin}-${slot.repMax}" + if (slot.id in edited) "  (edited)" else "",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                item {
+                    Text("Workout ${w.key}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                        color = Brand, modifier = Modifier.padding(top = 12.dp, bottom = 8.dp))
+                }
+                item {
+                    AppCard(Modifier.fillMaxWidth()) {
+                        Column {
+                            effectiveSlots(w.key, overrides).forEachIndexed { i, slot ->
+                                if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                                Row(Modifier.fillMaxWidth().clickable { editing = slot }.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(slot.exercise, fontWeight = FontWeight.SemiBold)
+                                        if (slot.id in edited) Text("edited", style = MaterialTheme.typography.labelSmall, color = Brand)
+                                    }
+                                    Text("${slot.sets} × ${slot.repMin}-${slot.repMax}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
                     }
-                    HorizontalDivider()
                 }
             }
         }

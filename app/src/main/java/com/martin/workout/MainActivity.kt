@@ -10,40 +10,23 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -53,13 +36,10 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val dao = AppDb.get(this).dao()
-        setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
-                Surface(Modifier.fillMaxSize()) { App(dao) }
-            }
-        }
+        setContent { AppTheme { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { App(dao) } } }
     }
 }
 
@@ -95,14 +75,26 @@ fun App(dao: WorkoutDao) {
 fun AppScaffold(
     title: String,
     onBack: (() -> Unit)?,
+    subtitle: String? = null,
+    actions: @Composable RowScope.() -> Unit = {},
     bottomBar: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text(title) },
-                navigationIcon = { if (onBack != null) TextButton(onClick = onBack) { Text("← Back") } },
+                title = {
+                    Column {
+                        Text(title, fontWeight = FontWeight.Bold)
+                        subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                },
+                navigationIcon = {
+                    if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                },
+                actions = actions,
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
         },
         bottomBar = bottomBar,
@@ -113,55 +105,126 @@ fun AppScaffold(
 @Composable
 private fun HomeScreen(dao: WorkoutDao, go: (Screen) -> Unit) {
     val open by remember { dao.openSession() }.collectAsState(initial = null)
-    val last by remember { dao.lastFinished() }.collectAsState(initial = null)
+    val history by remember { dao.history() }.collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
+    val last = history.firstOrNull()
     val next = nextWorkoutKey(last?.workout)
+    var menu by remember { mutableStateOf(false) }
+    var pickOther by remember { mutableStateOf(false) }
+    val weekCount = sessionsThisWeek(history.map { it.startedAt }, LocalDate.now())
 
     fun start(key: String) = scope.launch {
         val id = dao.insertSession(Session(workout = key, startedAt = System.currentTimeMillis()))
         go(Screen.Training(id))
     }
 
-    AppScaffold("Workout", onBack = null) { pad ->
+    AppScaffold("Workout", onBack = null, actions = {
+        Box {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Menu") }
+            BackupMenu(dao, menu) { menu = false }
+        }
+    }) { pad ->
         Column(
-            Modifier.padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.padding(pad).padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             val current = open
-            if (current != null) {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Workout ${current.workout} in progress", style = MaterialTheme.typography.titleLarge)
-                        Text("Started ${formatDate(current.startedAt)}")
-                        Button(onClick = { go(Screen.Training(current.id)) }, Modifier.fillMaxWidth()) { Text("Resume") }
+            GradientCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val key = current?.workout ?: next
+                    Text(if (current != null) "IN PROGRESS" else "NEXT UP", color = Color.White.copy(alpha = 0.75f),
+                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text("Workout $key", color = Color.White, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                    workout(key).slots.forEach { s ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.FitnessCenter, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(16.dp))
+                            Text("  ${s.exercise}", color = Color.White, modifier = Modifier.weight(1f))
+                            Text("${s.sets}×${s.repMin}-${s.repMax}", color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodySmall)
+                        }
                     }
-                }
-            } else {
-                Text("Next: Workout $next", style = MaterialTheme.typography.headlineMedium)
-                Text(workout(next).slots.joinToString(" · ") { it.exercise }, style = MaterialTheme.typography.bodyMedium)
-                Button(onClick = { start(next) }, Modifier.fillMaxWidth()) { Text("Start Workout $next") }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PROGRAM.map { it.key }.filter { it != next }.forEach { key ->
-                        OutlinedButton(onClick = { start(key) }) { Text("Start $key instead") }
+                    Button(
+                        onClick = { if (current != null) go(Screen.Training(current.id)) else start(next) },
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Brand),
+                    ) {
+                        Icon(Icons.Default.PlayArrow, null)
+                        Text(if (current != null) "  Resume" else "  Start workout", fontWeight = FontWeight.Bold)
+                    }
+                    if (current == null) {
+                        TextButton(onClick = { pickOther = true }, Modifier.align(Alignment.CenterHorizontally)) {
+                            Text("Do a different workout", color = Color.White)
+                        }
                     }
                 }
             }
-            last?.let {
-                val days = TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis() - it.startedAt)
-                Text("Last: Workout ${it.workout}, ${formatDate(it.startedAt)} ($days days ago)")
+
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                StatTile("This week", "$weekCount / 3", Icons.Default.CalendarMonth, Modifier.weight(1f))
+                StatTile(
+                    "Last workout",
+                    last?.let { val d = TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis() - it.startedAt); if (d == 0L) "Today" else "$d d ago" } ?: "—",
+                    Icons.Default.History, Modifier.weight(1f),
+                )
             }
-            HorizontalDivider()
-            OutlinedButton(onClick = { go(Screen.History) }, Modifier.fillMaxWidth()) { Text("History") }
-            OutlinedButton(onClick = { go(Screen.Progress) }, Modifier.fillMaxWidth()) { Text("Progress charts") }
-            OutlinedButton(onClick = { go(Screen.Program) }, Modifier.fillMaxWidth()) { Text("Edit program") }
-            HorizontalDivider()
-            BackupSection(dao)
+
+            NavTile("History", "${history.size} workouts", Icons.Default.EventNote) { go(Screen.History) }
+            NavTile("Progress", "Weight charts per exercise", Icons.Default.ShowChart) { go(Screen.Progress) }
+            NavTile("Program", "Swap exercises, change sets & reps", Icons.Default.Tune) { go(Screen.Program) }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+
+    if (pickOther) {
+        AlertDialog(
+            onDismissRequest = { pickOther = false },
+            title = { Text("Start which workout?") },
+            text = {
+                Column {
+                    PROGRAM.forEach { w ->
+                        Text(
+                            "Workout ${w.key}" + if (w.key == next) "  (next)" else "",
+                            Modifier.fillMaxWidth().clickable { pickOther = false; start(w.key) }.padding(vertical = 14.dp),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { pickOther = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun StatTile(label: String, value: String, icon: ImageVector, modifier: Modifier) {
+    AppCard(modifier) {
+        Column(Modifier.padding(16.dp)) {
+            Icon(icon, null, tint = Brand)
+            Spacer(Modifier.height(8.dp))
+            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
 @Composable
-private fun BackupSection(dao: WorkoutDao) {
+private fun NavTile(title: String, subtitle: String, icon: ImageVector, onClick: () -> Unit) {
+    AppCard(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.primaryContainer) {
+                Icon(icon, null, Modifier.padding(10.dp), tint = Brand)
+            }
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun BackupMenu(dao: WorkoutDao, expanded: Boolean, dismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pendingImport by remember { mutableStateOf<Backup?>(null) }
@@ -186,10 +249,11 @@ private fun BackupSection(dao: WorkoutDao) {
         }
     }
 
-    Text("Backup", style = MaterialTheme.typography.titleMedium)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { exportLauncher.launch("workout-backup-${LocalDate.now()}.json") }) { Text("Export") }
-        OutlinedButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) { Text("Import") }
+    DropdownMenu(expanded = expanded, onDismissRequest = dismiss) {
+        DropdownMenuItem(text = { Text("Export backup") }, leadingIcon = { Icon(Icons.Default.Upload, null) },
+            onClick = { dismiss(); exportLauncher.launch("workout-backup-${LocalDate.now()}.json") })
+        DropdownMenuItem(text = { Text("Import backup") }, leadingIcon = { Icon(Icons.Default.Download, null) },
+            onClick = { dismiss(); importLauncher.launch(arrayOf("*/*")) })
     }
 
     pendingImport?.let { backup ->

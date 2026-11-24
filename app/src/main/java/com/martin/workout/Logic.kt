@@ -29,3 +29,20 @@ private val dateFormat = DateTimeFormatter.ofPattern("EEE d MMM yyyy")
 
 fun formatDate(epochMillis: Long): String =
     Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()).format(dateFormat)
+
+/** Total lifted: sum of weight × reps over all logged sets. */
+fun volumeKg(sets: List<SetLog>): Double = sets.sumOf { it.weightKg * it.reps }
+
+fun formatDuration(millis: Long): String {
+    val minutes = millis / 60_000
+    return if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else "$minutes min"
+}
+
+/** Sessions started in the same Monday-based week as [today]. */
+fun sessionsThisWeek(startTimes: List<Long>, today: java.time.LocalDate): Int {
+    val monday = today.with(java.time.DayOfWeek.MONDAY)
+    return startTimes.count {
+        val day = Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate()
+        !day.isBefore(monday) && !day.isAfter(monday.plusDays(6))
+    }
+}

@@ -6,42 +6,27 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -52,8 +37,12 @@ fun TrainingScreen(dao: WorkoutDao, sessionId: Long, back: () -> Unit) {
     val overrides by remember { dao.overrides() }.collectAsState(initial = emptyList())
     val logged by remember { dao.setsFor(sessionId) }.collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
-    var restEndsAt by remember { mutableStateOf<Long?>(null) }
+    var rest by remember { mutableStateOf<Pair<Long, Long>?>(null) } // endsAt to total millis
     var confirmDiscard by remember { mutableStateOf(false) }
+    var summary by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
 
     val view = LocalView.current
     DisposableEffect(view) {
@@ -63,39 +52,76 @@ fun TrainingScreen(dao: WorkoutDao, sessionId: Long, back: () -> Unit) {
 
     val current = session ?: return
     val slots = effectiveSlots(current.workout, overrides)
+    val totalSets = slots.sumOf { it.sets }
 
     AppScaffold(
         title = "Workout ${current.workout}",
+        subtitle = "${formatDuration(now - current.startedAt)} · ${logged.size}/$totalSets sets",
         onBack = back,
-        bottomBar = { RestTimerBar(restEndsAt) { restEndsAt = it } },
-    ) { pad ->
-        LazyColumn(
-            contentPadding = pad,
-            modifier = Modifier.padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            items(slots, key = { it.id }) { slot ->
-                val index = slots.indexOf(slot)
-                val inSuperset = slot.supersetWithNext || slots.getOrNull(index - 1)?.supersetWithNext == true
-                ExerciseCard(
-                    dao = dao,
-                    sessionId = sessionId,
-                    slot = slot,
-                    inSuperset = inSuperset,
-                    logged = logged.filter { it.slot == slot.id },
-                    onSetLogged = { restEndsAt = System.currentTimeMillis() + REST_SECONDS * 1000L },
-                )
+        actions = {
+            TextButton(onClick = { summary = true }) { Text("Finish", fontWeight = FontWeight.Bold) }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Menu") }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text("Discard workout") }, leadingIcon = { Icon(Icons.Default.Delete, null) },
+                        onClick = { menu = false; confirmDiscard = true })
+                }
             }
-            item {
-                Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        },
+        bottomBar = { RestTimerBar(rest) { rest = it } },
+    ) { pad ->
+        Column(Modifier.padding(pad)) {
+            LinearProgressIndicator(
+                progress = { if (totalSets == 0) 0f else logged.size / totalSets.toFloat() },
+                modifier = Modifier.fillMaxWidth().height(4.dp), color = Done, trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            )
+            LazyColumn(
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                itemsIndexed(slots, key = { _, s -> s.id }) { index, slot ->
+                    val inSuperset = slot.supersetWithNext || slots.getOrNull(index - 1)?.supersetWithNext == true
+                    ExerciseCard(
+                        dao = dao,
+                        sessionId = sessionId,
+                        number = index + 1,
+                        slot = slot,
+                        inSuperset = inSuperset,
+                        logged = logged.filter { it.slot == slot.id },
+                        // In a superset, the first exercise flows straight into the second without rest.
+                        onSetLogged = { if (!slot.supersetWithNext) rest = System.currentTimeMillis() + REST_SECONDS * 1000L to REST_SECONDS * 1000L },
+                    )
+                }
+                item {
                     Button(
-                        onClick = { scope.launch { dao.finish(sessionId, System.currentTimeMillis()); back() } },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Finish workout (${logged.size} sets)") }
-                    OutlinedButton(onClick = { confirmDiscard = true }, Modifier.fillMaxWidth()) { Text("Discard workout") }
+                        onClick = { summary = true },
+                        modifier = Modifier.fillMaxWidth().height(52.dp).padding(top = 4.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Done),
+                    ) { Icon(Icons.Default.Flag, null); Text("  Finish workout", fontWeight = FontWeight.Bold) }
                 }
             }
         }
+    }
+
+    if (summary) {
+        val unfinished = totalSets - logged.size
+        AlertDialog(
+            onDismissRequest = { summary = false },
+            icon = { Icon(Icons.Default.EmojiEvents, null, tint = Brand) },
+            title = { Text(if (unfinished == 0) "Great work!" else "Finish workout?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SummaryLine("Duration", formatDuration(now - current.startedAt))
+                    SummaryLine("Sets", "${logged.size} of $totalSets")
+                    SummaryLine("Volume", "${formatWeight(Math.round(volumeKg(logged)).toDouble())} kg")
+                    if (unfinished > 0) Text("$unfinished sets not logged - they will be skipped.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                Button(onClick = { scope.launch { dao.finish(sessionId, System.currentTimeMillis()); back() } }, colors = ButtonDefaults.buttonColors(containerColor = Done)) { Text("Save workout") }
+            },
+            dismissButton = { TextButton(onClick = { summary = false }) { Text("Keep training") } },
+        )
     }
 
     if (confirmDiscard) {
@@ -103,11 +129,17 @@ fun TrainingScreen(dao: WorkoutDao, sessionId: Long, back: () -> Unit) {
             onDismissRequest = { confirmDiscard = false },
             title = { Text("Discard this workout?") },
             text = { Text("All ${logged.size} logged sets of this session will be deleted.") },
-            confirmButton = {
-                TextButton(onClick = { scope.launch { dao.deleteSession(sessionId); back() } }) { Text("Discard") }
-            },
+            confirmButton = { TextButton(onClick = { scope.launch { dao.deleteSession(sessionId); back() } }) { Text("Discard") } },
             dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun SummaryLine(label: String, value: String) {
+    Row(Modifier.fillMaxWidth()) {
+        Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -115,6 +147,7 @@ fun TrainingScreen(dao: WorkoutDao, sessionId: Long, back: () -> Unit) {
 private fun ExerciseCard(
     dao: WorkoutDao,
     sessionId: Long,
+    number: Int,
     slot: Slot,
     inSuperset: Boolean,
     logged: List<SetLog>,
@@ -124,28 +157,50 @@ private fun ExerciseCard(
     var previous by remember(slot.exercise) { mutableStateOf<List<SetLog>>(emptyList()) }
     LaunchedEffect(slot.exercise) { previous = dao.previousSets(slot.exercise, sessionId) }
     var showTips by remember { mutableStateOf(false) }
+    val complete = logged.size >= slot.sets
 
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(slot.exercise, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text(
-                "${slot.sets} × ${slot.repMin}-${slot.repMax}" + if (inSuperset) "  ·  SUPERSET" else "",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            if (previous.isNotEmpty()) {
-                Text("Last time: ${formatSets(previous)}", style = MaterialTheme.typography.bodySmall)
-                if (shouldAddWeight(previous.map { it.reps }, slot.sets, slot.repMax)) {
+    AppCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(32.dp).clip(CircleShape).background(if (complete) Done else MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (complete) Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    else Text("$number", fontWeight = FontWeight.Bold, color = Brand)
+                }
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text(slot.exercise, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "You hit ${slot.repMax} reps on every set last time - add weight.",
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
+                        "${slot.sets} sets × ${slot.repMin}-${slot.repMax} reps",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (slot.tips.isNotEmpty()) {
+                    IconButton(onClick = { showTips = !showTips }) {
+                        Icon(if (showTips) Icons.Default.Lightbulb else LightbulbOutlined, "Tips", tint = Brand)
+                    }
+                }
             }
-            if (slot.tips.isNotEmpty()) {
-                TextButton(onClick = { showTips = !showTips }) { Text(if (showTips) "Hide tips" else "Tips") }
-                if (showTips) slot.tips.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (inSuperset) Chip("Superset", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
+                if (previous.isNotEmpty() && shouldAddWeight(previous.map { it.reps }, slot.sets, slot.repMax)) {
+                    Chip("↑ Add weight", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                }
+            }
+            if (showTips) {
+                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        slot.tips.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                HeaderCell("SET", Modifier.width(32.dp))
+                HeaderCell("PREVIOUS", Modifier.weight(1f))
+                HeaderCell("KG", Modifier.width(84.dp))
+                HeaderCell("REPS", Modifier.width(68.dp))
+                Spacer(Modifier.width(48.dp))
             }
             for (i in 0 until slot.sets) {
                 val prev = previous.getOrNull(i) ?: previous.lastOrNull()
@@ -153,8 +208,7 @@ private fun ExerciseCard(
                     index = i,
                     repRange = "${slot.repMin}-${slot.repMax}",
                     logged = logged.firstOrNull { it.setIndex == i },
-                    prefillWeight = prev?.let { formatWeight(it.weightKg) } ?: "",
-                    prefillReps = prev?.reps?.toString() ?: "",
+                    previous = prev,
                     onLog = { weight, reps ->
                         scope.launch {
                             dao.insertSet(SetLog(sessionId = sessionId, slot = slot.id, exercise = slot.exercise, setIndex = i, weightKg = weight, reps = reps))
@@ -168,64 +222,99 @@ private fun ExerciseCard(
     }
 }
 
+private val LightbulbOutlined get() = androidx.compose.material.icons.Icons.Outlined.Lightbulb
+
+@Composable
+private fun Chip(text: String, bg: Color, fg: Color) {
+    Surface(color = bg, shape = CircleShape) {
+        Text(text, Modifier.padding(horizontal = 10.dp, vertical = 3.dp), color = fg, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun HeaderCell(text: String, modifier: Modifier) {
+    Text(text, modifier, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+}
+
 @Composable
 private fun SetRow(
     index: Int,
     repRange: String,
     logged: SetLog?,
-    prefillWeight: String,
-    prefillReps: String,
+    previous: SetLog?,
     onLog: (Double, Int) -> Unit,
     onUnlog: (Long) -> Unit,
 ) {
+    val prefillWeight = previous?.let { formatWeight(it.weightKg) } ?: ""
+    val prefillReps = previous?.reps?.toString() ?: ""
     var weight by remember(logged, prefillWeight) { mutableStateOf(logged?.let { formatWeight(it.weightKg) } ?: prefillWeight) }
     var reps by remember(logged, prefillReps) { mutableStateOf(logged?.reps?.toString() ?: prefillReps) }
     var showErrors by remember { mutableStateOf(false) }
     val weightValue = parseWeight(weight)
     val repsValue = parseReps(reps)
+    val done = logged != null
 
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("${index + 1}", Modifier.width(20.dp), fontWeight = FontWeight.Bold)
-        OutlinedTextField(
-            value = weight,
-            onValueChange = { weight = it },
-            label = { Text("kg") },
-            enabled = logged == null,
-            isError = showErrors && weightValue == null,
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            modifier = Modifier.width(100.dp),
+    Row(
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+            .background(if (done) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("${index + 1}", Modifier.width(32.dp), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Text(
+            previous?.let { "${formatWeight(it.weightKg)} × ${it.reps}" } ?: "—",
+            Modifier.weight(1f).clickable(enabled = previous != null && !done) { weight = prefillWeight; reps = prefillReps },
+            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
         )
-        OutlinedTextField(
-            value = reps,
-            onValueChange = { reps = it },
-            label = { Text("reps") },
-            placeholder = { Text(repRange) },
-            enabled = logged == null,
-            isError = showErrors && repsValue == null,
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.width(90.dp),
-        )
-        Checkbox(
-            checked = logged != null,
-            onCheckedChange = { checked ->
-                if (!checked) {
-                    logged?.let { onUnlog(it.id) }
-                } else if (weightValue != null && repsValue != null) {
-                    showErrors = false
-                    onLog(weightValue, repsValue)
-                } else {
-                    showErrors = true
+        CompactField(weight, { weight = it }, "kg", !done, showErrors && weightValue == null, KeyboardType.Decimal, Modifier.width(80.dp))
+        Spacer(Modifier.width(4.dp))
+        CompactField(reps, { reps = it }, repRange, !done, showErrors && repsValue == null, KeyboardType.Number, Modifier.width(64.dp))
+        Spacer(Modifier.width(4.dp))
+        FilledIconButton(
+            onClick = {
+                when {
+                    logged != null -> onUnlog(logged.id)
+                    weightValue != null && repsValue != null -> { showErrors = false; onLog(weightValue, repsValue) }
+                    else -> showErrors = true
                 }
             },
-        )
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = if (done) Done else MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = if (done) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+            ),
+            modifier = Modifier.size(44.dp),
+        ) { Icon(Icons.Default.Check, if (done) "Undo set" else "Log set") }
     }
 }
 
 @Composable
-private fun RestTimerBar(endsAt: Long?, onChange: (Long?) -> Unit) {
-    if (endsAt == null) return
+private fun CompactField(
+    value: String, onChange: (String) -> Unit, placeholder: String, enabled: Boolean, error: Boolean,
+    keyboard: KeyboardType, modifier: Modifier,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        enabled = enabled,
+        isError = error,
+        singleLine = true,
+        placeholder = { Text(placeholder, style = MaterialTheme.typography.bodySmall) },
+        textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        shape = MaterialTheme.shapes.small,
+        colors = OutlinedTextFieldDefaults.colors(
+            disabledTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            disabledBorderColor = Color.Transparent,
+        ),
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun RestTimerBar(rest: Pair<Long, Long>?, onChange: (Pair<Long, Long>?) -> Unit) {
+    if (rest == null) return
+    val (endsAt, total) = rest
     val context = LocalContext.current
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(endsAt) {
@@ -239,17 +328,29 @@ private fun RestTimerBar(endsAt: Long?, onChange: (Long?) -> Unit) {
             delay(200)
         }
     }
-    val left = ((endsAt - now).coerceAtLeast(0) + 999) / 1000
-    Surface(tonalElevation = 6.dp, color = MaterialTheme.colorScheme.secondaryContainer) {
+    val leftMs = (endsAt - now).coerceAtLeast(0)
+    val left = (leftMs + 999) / 1000
+    Surface(color = MaterialTheme.colorScheme.primaryContainer, shadowElevation = 8.dp) {
         Row(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text("Rest %d:%02d".format(left / 60, left % 60), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            TextButton(onClick = { onChange(endsAt - 15_000) }) { Text("-15s") }
-            TextButton(onClick = { onChange(endsAt + 15_000) }) { Text("+15s") }
-            TextButton(onClick = { onChange(null) }) { Text("Skip") }
+            Box(contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(
+                    progress = { (leftMs.toFloat() / total).coerceIn(0f, 1f) },
+                    modifier = Modifier.size(52.dp), color = Brand, strokeWidth = 5.dp,
+                    trackColor = MaterialTheme.colorScheme.surface,
+                )
+                Icon(Icons.Default.Timer, null, tint = Brand, modifier = Modifier.size(20.dp))
+            }
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                Text("Rest", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                Text("%d:%02d".format(left / 60, left % 60), style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+            TextButton(onClick = { onChange(endsAt - 15_000 to total) }) { Text("-15") }
+            TextButton(onClick = { onChange(endsAt + 15_000 to total + 15_000) }) { Text("+15") }
+            FilledTonalButton(onClick = { onChange(null) }) { Text("Skip") }
         }
     }
 }
