@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun TrainingScreen(dao: WorkoutDao, sessionId: Long, back: () -> Unit) {
     val session by remember { dao.session(sessionId) }.collectAsState(initial = null)
-    val overrides by remember { dao.overrides() }.collectAsState(initial = emptyList())
+    val plan = rememberPlan(dao)
     val logged by remember { dao.setsFor(sessionId) }.collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     var rest by remember { mutableStateOf<Pair<Long, Long>?>(null) } // endsAt to total millis
@@ -51,7 +51,8 @@ fun TrainingScreen(dao: WorkoutDao, sessionId: Long, back: () -> Unit) {
     }
 
     val current = session ?: return
-    val slots = effectiveSlots(current.workout, overrides)
+    if (plan == null) return
+    val slots = plan.workoutNamed(current.workout)?.let { plan.exercisesOf(it.id) }.orEmpty()
     val totalSets = slots.sumOf { it.sets }
 
     AppScaffold(
@@ -79,7 +80,7 @@ fun TrainingScreen(dao: WorkoutDao, sessionId: Long, back: () -> Unit) {
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                itemsIndexed(slots, key = { _, s -> s.id }) { index, slot ->
+                itemsIndexed(slots, key = { _, s -> s.key }) { index, slot ->
                     val inSuperset = slot.supersetWithNext || slots.getOrNull(index - 1)?.supersetWithNext == true
                     ExerciseCard(
                         dao = dao,
@@ -87,7 +88,7 @@ fun TrainingScreen(dao: WorkoutDao, sessionId: Long, back: () -> Unit) {
                         number = index + 1,
                         slot = slot,
                         inSuperset = inSuperset,
-                        logged = logged.filter { it.slot == slot.id },
+                        logged = logged.filter { it.slot == slot.key },
                         // In a superset, the first exercise flows straight into the second without rest.
                         onSetLogged = { if (!slot.supersetWithNext) rest = System.currentTimeMillis() + REST_SECONDS * 1000L to REST_SECONDS * 1000L },
                     )
@@ -148,7 +149,7 @@ private fun ExerciseCard(
     dao: WorkoutDao,
     sessionId: Long,
     number: Int,
-    slot: Slot,
+    slot: PlanExercise,
     inSuperset: Boolean,
     logged: List<SetLog>,
     onSetLogged: () -> Unit,
@@ -157,6 +158,7 @@ private fun ExerciseCard(
     var previous by remember(slot.exercise) { mutableStateOf<List<SetLog>>(emptyList()) }
     LaunchedEffect(slot.exercise) { previous = dao.previousSets(slot.exercise, sessionId) }
     var showTips by remember { mutableStateOf(false) }
+    val entry = rememberLibrary()?.get(slot.libraryId)
     val complete = logged.size >= slot.sets
 
     AppCard(Modifier.fillMaxWidth()) {
@@ -176,7 +178,8 @@ private fun ExerciseCard(
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (slot.tips.isNotEmpty()) {
+                ExercisePicture(slot.libraryId, Modifier.padding(start = 8.dp).size(44.dp).clickable { showTips = !showTips }, animate = false)
+                if (slot.tipList.isNotEmpty() || entry != null) {
                     IconButton(onClick = { showTips = !showTips }) {
                         Icon(if (showTips) Icons.Default.Lightbulb else LightbulbOutlined, "Tips", tint = Brand)
                     }
@@ -191,7 +194,12 @@ private fun ExerciseCard(
             if (showTips) {
                 Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        slot.tips.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                        if (entry != null) ExercisePicture(slot.libraryId, Modifier.fillMaxWidth().height(200.dp))
+                        slot.tipList.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                        if (entry != null) {
+                            Text("How to", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                            entry.steps.forEachIndexed { i, s -> Text("${i + 1}. $s", style = MaterialTheme.typography.bodySmall) }
+                        }
                     }
                 }
             }
@@ -211,7 +219,7 @@ private fun ExerciseCard(
                     previous = prev,
                     onLog = { weight, reps ->
                         scope.launch {
-                            dao.insertSet(SetLog(sessionId = sessionId, slot = slot.id, exercise = slot.exercise, setIndex = i, weightKg = weight, reps = reps))
+                            dao.insertSet(SetLog(sessionId = sessionId, slot = slot.key, exercise = slot.exercise, setIndex = i, weightKg = weight, reps = reps))
                             onSetLogged()
                         }
                     },

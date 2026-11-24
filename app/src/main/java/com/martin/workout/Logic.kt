@@ -6,12 +6,6 @@ import java.time.format.DateTimeFormatter
 
 const val REST_SECONDS = 120
 
-fun nextWorkoutKey(lastKey: String?): String = when (lastKey) {
-    "A" -> "B"
-    "B" -> "C"
-    else -> "A"
-}
-
 /** Double progression: once every set reached the top of the rep range, it's time for more weight. */
 fun shouldAddWeight(lastReps: List<Int>, sets: Int, repMax: Int): Boolean =
     lastReps.size >= sets && lastReps.all { it >= repMax }

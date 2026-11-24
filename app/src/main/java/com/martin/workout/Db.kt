@@ -1,6 +1,8 @@
 package com.martin.workout
 
+import android.content.ContentValues
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -13,6 +15,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "sessions")
@@ -41,16 +45,6 @@ data class SetLog(
     val setIndex: Int,
     val weightKg: Double,
     val reps: Int,
-)
-
-/** User edits to a program slot (swapped exercise or changed sets/reps). */
-@Entity(tableName = "slot_overrides")
-data class SlotOverride(
-    @PrimaryKey val slot: String,
-    val exercise: String,
-    val sets: Int,
-    val repMin: Int,
-    val repMax: Int,
 )
 
 data class WeightPoint(val date: Long, val weight: Double)
@@ -128,14 +122,48 @@ interface WorkoutDao {
     )
     fun weightHistory(exercise: String): Flow<List<WeightPoint>>
 
-    @Query("SELECT * FROM slot_overrides")
-    fun overrides(): Flow<List<SlotOverride>>
+    @Query("SELECT * FROM plan_workouts ORDER BY position")
+    fun planWorkouts(): Flow<List<PlanWorkout>>
+
+    @Query("SELECT * FROM plan_exercises ORDER BY workoutId, position")
+    fun planExercises(): Flow<List<PlanExercise>>
+
+    @Query("SELECT * FROM plan_exercises WHERE `key` = :key")
+    fun planExercise(key: String): Flow<PlanExercise?>
+
+    @Insert
+    suspend fun insertWorkout(workout: PlanWorkout): Long
+
+    @Query("SELECT COALESCE(MAX(position) + 1, 0) FROM plan_workouts")
+    suspend fun nextWorkoutPosition(): Int
+
+    @Query("SELECT COALESCE(MAX(position) + 1, 0) FROM plan_exercises WHERE workoutId = :workoutId")
+    suspend fun nextExercisePosition(workoutId: Long): Int
+
+    @Query("UPDATE plan_workouts SET name = :name WHERE id = :id")
+    suspend fun setWorkoutName(id: Long, name: String)
+
+    @Query("UPDATE sessions SET workout = :newName WHERE workout = :oldName")
+    suspend fun renameSessions(oldName: String, newName: String)
+
+    /** Renames the workout and its past sessions together, so history and "next up" keep following it. */
+    @Transaction
+    suspend fun renameWorkout(workout: PlanWorkout, name: String) {
+        setWorkoutName(workout.id, name)
+        renameSessions(workout.name, name)
+    }
+
+    @Query("DELETE FROM plan_workouts WHERE id = :id")
+    suspend fun deleteWorkout(id: Long)
 
     @Upsert
-    suspend fun upsertOverride(override: SlotOverride)
+    suspend fun upsertExercise(exercise: PlanExercise)
 
-    @Query("DELETE FROM slot_overrides WHERE slot = :slot")
-    suspend fun deleteOverride(slot: String)
+    @Upsert
+    suspend fun upsertExercises(exercises: List<PlanExercise>)
+
+    @Query("DELETE FROM plan_exercises WHERE `key` = :key")
+    suspend fun deleteExercise(key: String)
 
     @Query("SELECT * FROM sessions")
     suspend fun allSessions(): List<Session>
@@ -143,8 +171,11 @@ interface WorkoutDao {
     @Query("SELECT * FROM set_logs")
     suspend fun allSets(): List<SetLog>
 
-    @Query("SELECT * FROM slot_overrides")
-    suspend fun allOverrides(): List<SlotOverride>
+    @Query("SELECT * FROM plan_workouts")
+    suspend fun allPlanWorkouts(): List<PlanWorkout>
+
+    @Query("SELECT * FROM plan_exercises")
+    suspend fun allPlanExercises(): List<PlanExercise>
 
     @Query("DELETE FROM set_logs")
     suspend fun clearSets()
@@ -152,8 +183,11 @@ interface WorkoutDao {
     @Query("DELETE FROM sessions")
     suspend fun clearSessions()
 
-    @Query("DELETE FROM slot_overrides")
-    suspend fun clearOverrides()
+    @Query("DELETE FROM plan_exercises")
+    suspend fun clearPlanExercises()
+
+    @Query("DELETE FROM plan_workouts")
+    suspend fun clearPlanWorkouts()
 
     @Insert
     suspend fun insertSessions(sessions: List<Session>)
@@ -162,21 +196,26 @@ interface WorkoutDao {
     suspend fun insertSets(sets: List<SetLog>)
 
     @Insert
-    suspend fun insertOverrides(overrides: List<SlotOverride>)
+    suspend fun insertPlanWorkouts(workouts: List<PlanWorkout>)
+
+    @Insert
+    suspend fun insertPlanExercises(exercises: List<PlanExercise>)
 
     /** Replaces everything with [backup] in one transaction, so a failed import leaves the old data intact. */
     @Transaction
     suspend fun replaceAll(backup: Backup) {
         clearSets()
         clearSessions()
-        clearOverrides()
+        clearPlanExercises()
+        clearPlanWorkouts()
         insertSessions(backup.sessions)
         insertSets(backup.sets)
-        insertOverrides(backup.overrides)
+        insertPlanWorkouts(backup.plan.workouts)
+        insertPlanExercises(backup.plan.exercises)
     }
 }
 
-@Database(entities = [Session::class, SetLog::class, SlotOverride::class], version = 1)
+@Database(entities = [Session::class, SetLog::class, PlanWorkout::class, PlanExercise::class], version = 2)
 abstract class AppDb : RoomDatabase() {
     abstract fun dao(): WorkoutDao
 
@@ -186,7 +225,46 @@ abstract class AppDb : RoomDatabase() {
 
         fun get(context: Context): AppDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, AppDb::class.java, "workout.db")
+                .addMigrations(MIGRATION_1_2)
+                .addCallback(object : Callback() {
+                    override fun onCreate(db: SupportSQLiteDatabase) = insertPlan(db, defaultPlan())
+                })
                 .build().also { instance = it }
         }
     }
 }
+
+private fun insertPlan(db: SupportSQLiteDatabase, plan: Plan) {
+    plan.workouts.forEach { w ->
+        db.insert("plan_workouts", SQLiteDatabase.CONFLICT_ABORT, ContentValues().apply {
+            put("id", w.id); put("name", w.name); put("position", w.position)
+        })
+    }
+    plan.exercises.forEach { e ->
+        db.insert("plan_exercises", SQLiteDatabase.CONFLICT_ABORT, ContentValues().apply {
+            put("key", e.key); put("workoutId", e.workoutId); put("position", e.position); put("exercise", e.exercise)
+            put("libraryId", e.libraryId); put("sets", e.sets); put("repMin", e.repMin); put("repMax", e.repMax)
+            put("supersetWithNext", if (e.supersetWithNext) 1 else 0); put("tips", e.tips)
+        })
+    }
+}
+
+/** Version 1 had a fixed program plus per-slot overrides; version 2 stores the whole plan, seeded from both. */
+val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        CREATE_PLAN_SQL.forEach { db.execSQL(it) }
+        val overrides = db.query("SELECT slot, exercise, sets, repMin, repMax FROM slot_overrides").use { c ->
+            generateSequence { if (c.moveToNext()) SlotOverride(c.getString(0), c.getString(1), c.getInt(2), c.getInt(3), c.getInt(4)) else null }.toList()
+        }
+        insertPlan(db, defaultPlan(overrides))
+        db.execSQL("DROP TABLE slot_overrides")
+    }
+}
+
+// Copied from schemas/com.martin.workout.AppDb/2.json; Room checks the result against it on open.
+private val CREATE_PLAN_SQL = listOf(
+    "CREATE TABLE IF NOT EXISTS `plan_workouts` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `position` INTEGER NOT NULL)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS `index_plan_workouts_name` ON `plan_workouts` (`name`)",
+    "CREATE TABLE IF NOT EXISTS `plan_exercises` (`key` TEXT NOT NULL, `workoutId` INTEGER NOT NULL, `position` INTEGER NOT NULL, `exercise` TEXT NOT NULL, `libraryId` TEXT, `sets` INTEGER NOT NULL, `repMin` INTEGER NOT NULL, `repMax` INTEGER NOT NULL, `supersetWithNext` INTEGER NOT NULL, `tips` TEXT NOT NULL, PRIMARY KEY(`key`), FOREIGN KEY(`workoutId`) REFERENCES `plan_workouts`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    "CREATE INDEX IF NOT EXISTS `index_plan_exercises_workoutId` ON `plan_exercises` (`workoutId`)",
+)

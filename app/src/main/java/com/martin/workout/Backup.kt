@@ -3,10 +3,10 @@ package com.martin.workout
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Backup(val sessions: List<Session>, val sets: List<SetLog>, val overrides: List<SlotOverride>)
+data class Backup(val sessions: List<Session>, val sets: List<SetLog>, val plan: Plan)
 
 private const val BACKUP_APP = "workout"
-private const val BACKUP_VERSION = 1
+private const val BACKUP_VERSION = 2
 
 fun Backup.toJson(): String = JSONObject()
     .put("app", BACKUP_APP)
@@ -20,9 +20,13 @@ fun Backup.toJson(): String = JSONObject()
             .put("exercise", it.exercise).put("setIndex", it.setIndex)
             .put("weightKg", it.weightKg).put("reps", it.reps)
     }))
-    .put("overrides", JSONArray(overrides.map {
-        JSONObject().put("slot", it.slot).put("exercise", it.exercise).put("sets", it.sets)
-            .put("repMin", it.repMin).put("repMax", it.repMax)
+    .put("workouts", JSONArray(plan.workouts.map {
+        JSONObject().put("id", it.id).put("name", it.name).put("position", it.position)
+    }))
+    .put("exercises", JSONArray(plan.exercises.map {
+        JSONObject().put("key", it.key).put("workoutId", it.workoutId).put("position", it.position)
+            .put("exercise", it.exercise).put("libraryId", it.libraryId ?: JSONObject.NULL).put("sets", it.sets)
+            .put("repMin", it.repMin).put("repMax", it.repMax).put("supersetWithNext", it.supersetWithNext).put("tips", it.tips)
     }))
     .toString(2)
 
@@ -55,14 +59,37 @@ fun parseBackup(json: String): Backup {
             reps = it.getInt("reps"),
         ).also { set -> require(set.sessionId in sessionIds) { "Set ${set.id} points to missing session ${set.sessionId}." } }
     }
-    val overrides = root.getJSONArray("overrides").objects().map {
-        SlotOverride(
-            slot = it.getString("slot"),
+    return Backup(sessions, sets, if (version == 1) defaultPlan(parseOverrides(root)) else parsePlan(root))
+}
+
+private fun parseOverrides(root: JSONObject): List<SlotOverride> = root.getJSONArray("overrides").objects().map {
+    SlotOverride(
+        slot = it.getString("slot"),
+        exercise = it.getString("exercise"),
+        sets = it.getInt("sets"),
+        repMin = it.getInt("repMin"),
+        repMax = it.getInt("repMax"),
+    )
+}
+
+private fun parsePlan(root: JSONObject): Plan {
+    val workouts = root.getJSONArray("workouts").objects().map {
+        PlanWorkout(id = it.getLong("id"), name = it.getString("name"), position = it.getInt("position"))
+    }
+    val workoutIds = workouts.map { it.id }.toSet()
+    val exercises = root.getJSONArray("exercises").objects().map {
+        PlanExercise(
+            key = it.getString("key"),
+            workoutId = it.getLong("workoutId"),
+            position = it.getInt("position"),
             exercise = it.getString("exercise"),
+            libraryId = if (it.isNull("libraryId")) null else it.getString("libraryId"),
             sets = it.getInt("sets"),
             repMin = it.getInt("repMin"),
             repMax = it.getInt("repMax"),
-        )
+            supersetWithNext = it.getBoolean("supersetWithNext"),
+            tips = it.getString("tips"),
+        ).also { e -> require(e.workoutId in workoutIds) { "Exercise '${e.exercise}' points to missing workout ${e.workoutId}." } }
     }
-    return Backup(sessions, sets, overrides)
+    return Plan(workouts, exercises)
 }

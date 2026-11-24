@@ -51,6 +51,8 @@ sealed interface Screen {
     data object Progress : Screen
     data class ExerciseChart(val exercise: String) : Screen
     data object Program : Screen
+    data class EditExercise(val key: String) : Screen
+    data class PickExercise(val workoutId: Long, val replaceKey: String?) : Screen
 }
 
 @Composable
@@ -58,6 +60,7 @@ fun App(dao: WorkoutDao) {
     var stack by remember { mutableStateOf(listOf<Screen>(Screen.Home)) }
     val go: (Screen) -> Unit = { stack = stack + it }
     val back: () -> Unit = { stack = stack.dropLast(1) }
+    val replace: (Screen) -> Unit = { stack = stack.dropLast(1) + it }
     BackHandler(enabled = stack.size > 1) { back() }
 
     when (val screen = stack.last()) {
@@ -67,7 +70,9 @@ fun App(dao: WorkoutDao) {
         is Screen.SessionDetail -> SessionDetailScreen(dao, screen.sessionId, back)
         Screen.Progress -> ProgressScreen(dao, go, back)
         is Screen.ExerciseChart -> ExerciseChartScreen(dao, screen.exercise, back)
-        Screen.Program -> ProgramScreen(dao, back)
+        Screen.Program -> ProgramScreen(dao, go, back)
+        is Screen.EditExercise -> EditExerciseScreen(dao, screen.key, go, back)
+        is Screen.PickExercise -> PickExerciseScreen(dao, screen.workoutId, screen.replaceKey, replace, back)
     }
 }
 
@@ -107,8 +112,9 @@ private fun HomeScreen(dao: WorkoutDao, go: (Screen) -> Unit) {
     val open by remember { dao.openSession() }.collectAsState(initial = null)
     val history by remember { dao.history() }.collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
+    val plan = rememberPlan(dao) ?: return
     val last = history.firstOrNull()
-    val next = nextWorkoutKey(last?.workout)
+    val next = nextWorkoutName(plan.workouts, last?.workout)
     var menu by remember { mutableStateOf(false) }
     var pickOther by remember { mutableStateOf(false) }
     val weekCount = sessionsThisWeek(history.map { it.startedAt }, LocalDate.now())
@@ -129,13 +135,20 @@ private fun HomeScreen(dao: WorkoutDao, go: (Screen) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             val current = open
-            GradientCard(Modifier.fillMaxWidth()) {
+            val key = current?.workout ?: next
+            if (key == null) {
+                AppCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Your plan has no workouts yet.", style = MaterialTheme.typography.titleMedium)
+                        Button(onClick = { go(Screen.Program) }) { Text("Set up your program") }
+                    }
+                }
+            } else GradientCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val key = current?.workout ?: next
                     Text(if (current != null) "IN PROGRESS" else "NEXT UP", color = Color.White.copy(alpha = 0.75f),
                         style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     Text("Workout $key", color = Color.White, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                    workout(key).slots.forEach { s ->
+                    plan.workoutNamed(key)?.let { plan.exercisesOf(it.id) }.orEmpty().forEach { s ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.FitnessCenter, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(16.dp))
                             Text("  ${s.exercise}", color = Color.White, modifier = Modifier.weight(1f))
@@ -143,7 +156,7 @@ private fun HomeScreen(dao: WorkoutDao, go: (Screen) -> Unit) {
                         }
                     }
                     Button(
-                        onClick = { if (current != null) go(Screen.Training(current.id)) else start(next) },
+                        onClick = { if (current != null) go(Screen.Training(current.id)) else start(key) },
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Brand),
                     ) {
@@ -159,7 +172,7 @@ private fun HomeScreen(dao: WorkoutDao, go: (Screen) -> Unit) {
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatTile("This week", "$weekCount / 3", Icons.Default.CalendarMonth, Modifier.weight(1f))
+                StatTile("This week", "$weekCount / ${plan.workouts.size}", Icons.Default.CalendarMonth, Modifier.weight(1f))
                 StatTile(
                     "Last workout",
                     last?.let { val d = TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis() - it.startedAt); if (d == 0L) "Today" else "$d d ago" } ?: "—",
@@ -169,7 +182,7 @@ private fun HomeScreen(dao: WorkoutDao, go: (Screen) -> Unit) {
 
             NavTile("History", "${history.size} workouts", Icons.Default.EventNote) { go(Screen.History) }
             NavTile("Progress", "Weight charts per exercise", Icons.Default.ShowChart) { go(Screen.Progress) }
-            NavTile("Program", "Swap exercises, change sets & reps", Icons.Default.Tune) { go(Screen.Program) }
+            NavTile("Program", "Workouts, exercises, tips & pictures", Icons.Default.Tune) { go(Screen.Program) }
             Spacer(Modifier.height(16.dp))
         }
     }
@@ -180,10 +193,10 @@ private fun HomeScreen(dao: WorkoutDao, go: (Screen) -> Unit) {
             title = { Text("Start which workout?") },
             text = {
                 Column {
-                    PROGRAM.forEach { w ->
+                    plan.workouts.forEach { w ->
                         Text(
-                            "Workout ${w.key}" + if (w.key == next) "  (next)" else "",
-                            Modifier.fillMaxWidth().clickable { pickOther = false; start(w.key) }.padding(vertical = 14.dp),
+                            "Workout ${w.name}" + if (w.name == next) "  (next)" else "",
+                            Modifier.fillMaxWidth().clickable { pickOther = false; start(w.name) }.padding(vertical = 14.dp),
                             style = MaterialTheme.typography.titleMedium,
                         )
                     }
@@ -233,7 +246,7 @@ private fun BackupMenu(dao: WorkoutDao, expanded: Boolean, dismiss: () -> Unit) 
         if (uri != null) scope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    val backup = Backup(dao.allSessions(), dao.allSets(), dao.allOverrides())
+                    val backup = Backup(dao.allSessions(), dao.allSets(), Plan(dao.allPlanWorkouts(), dao.allPlanExercises()))
                     writeText(context, uri, backup.toJson())
                     backup.sessions.size
                 }
