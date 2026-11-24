@@ -1,0 +1,31 @@
+package com.martin.workout
+
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+const val REST_SECONDS = 120
+
+fun nextWorkoutKey(lastKey: String?): String = when (lastKey) {
+    "A" -> "B"
+    "B" -> "C"
+    else -> "A"
+}
+
+/** Double progression: once every set reached the top of the rep range, it's time for more weight. */
+fun shouldAddWeight(lastReps: List<Int>, sets: Int, repMax: Int): Boolean =
+    lastReps.size >= sets && lastReps.all { it >= repMax }
+
+/** Accepts both "62.5" and the Czech "62,5". */
+fun parseWeight(text: String): Double? = text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it >= 0 }
+
+fun parseReps(text: String): Int? = text.trim().toIntOrNull()?.takeIf { it > 0 }
+
+fun formatWeight(kg: Double): String = if (kg % 1.0 == 0.0) kg.toLong().toString() else kg.toString()
+
+fun formatSets(sets: List<SetLog>): String = sets.joinToString(" · ") { "${formatWeight(it.weightKg)}×${it.reps}" }
+
+private val dateFormat = DateTimeFormatter.ofPattern("EEE d MMM yyyy")
+
+fun formatDate(epochMillis: Long): String =
+    Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()).format(dateFormat)
