@@ -73,7 +73,7 @@ fun SessionDetailScreen(dao: WorkoutDao, sessionId: Long, back: () -> Unit) {
     AppScaffold(
         "Workout ${s.workout}",
         subtitle = formatDate(s.startedAt) + (s.finishedAt?.let { " · ${formatDuration(it - s.startedAt)}" } ?: "") +
-            " · ${formatWeight(Math.round(volumeKg(sets)).toDouble())} kg volume",
+            " · ${formatVolume(volumeKg(sets))} volume",
         onBack = back,
         actions = { IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Default.Delete, "Delete workout") } },
     ) { pad ->

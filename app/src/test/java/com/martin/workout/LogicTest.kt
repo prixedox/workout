@@ -111,5 +111,7 @@ class LogicTest {
         // Week of Mon 2026-11-23 .. Sun 2026-11-29
         assertEquals(2, sessionsThisWeek(listOf(at("2026-11-22"), at("2026-11-23"), at("2026-11-29"), at("2026-11-30")), java.time.LocalDate.parse("2026-11-25")))
         assertEquals("1 h 5 min", formatDuration(65 * 60_000L))
+        assertEquals("12 450 kg", formatVolume(12449.6))
+        assertEquals("950 kg", formatVolume(950.0))
     }
 }

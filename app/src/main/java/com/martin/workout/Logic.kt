@@ -40,3 +40,7 @@ fun sessionsThisWeek(startTimes: List<Long>, today: java.time.LocalDate): Int {
         !day.isBefore(monday) && !day.isAfter(monday.plusDays(6))
     }
 }
+
+/** Whole kilograms with Czech thousands spaces: "12 450 kg". */
+fun formatVolume(kg: Double): String =
+    Math.round(kg).toString().reversed().chunked(3).joinToString(" ").reversed() + " kg"

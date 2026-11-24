@@ -114,7 +114,7 @@ fun TrainingScreen(dao: WorkoutDao, sessionId: Long, back: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     SummaryLine("Duration", formatDuration(now - current.startedAt))
                     SummaryLine("Sets", "${logged.size} of $totalSets")
-                    SummaryLine("Volume", "${formatWeight(Math.round(volumeKg(logged)).toDouble())} kg")
+                    SummaryLine("Volume", formatVolume(volumeKg(logged)))
                     if (unfinished > 0) Text("$unfinished sets not logged - they will be skipped.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
             },
