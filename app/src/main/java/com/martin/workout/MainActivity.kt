@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val dao = AppDb.get(this).dao()
-        setContent { AppTheme { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { App(dao) } } }
+        setContent { AppTheme { Surface(Modifier.fillMaxSize().imePadding(), color = MaterialTheme.colorScheme.background) { App(dao) } } }
     }
 }
 
